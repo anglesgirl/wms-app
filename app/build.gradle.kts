@@ -20,8 +20,8 @@ android {
         applicationId = "com.jiebao.wmsapp"
         minSdk = 21
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.0-native"
+        versionCode = 10
+        versionName = "2.0"
     }
 
     if (hasReleaseKeystore) {
