@@ -86,21 +86,21 @@ object ScreenEngine {
         return when (resp) {
             is WmsResponse.Error -> {
                 val target = def.errorTarget
-                log("${def.name} ERROR 响应: ${resp.message} -> ${target ?: "停留"}")
+                log("${def.screenName} ERROR 响应: ${resp.message} -> ${target ?: "停留"}")
                 if (target != null) Route.Go(target, note = "错误: ${resp.message}")
                 else Route.Stay(resp.message)
             }
             is WmsResponse.Screen -> {
                 if (resp.defText.isBlank()) {
-                    log("${def.name} OT,03 空定义 -> 流程结束，回 M2 (TODO: 单样本待验证)")
+                    log("${def.screenName} OT,03 空定义 -> 流程结束，回 M2 (TODO: 单样本待验证)")
                     Route.FlowDone
                 } else {
-                    log("${def.name} OT,03 新屏定义")
+                    log("${def.screenName} OT,03 新屏定义")
                     Route.NewDef(resp.defText)
                 }
             }
             is WmsResponse.Empty -> {
-                log("${def.name} 空响应 (超时/无法识别) -> 停留")
+                log("${def.screenName} 空响应 (超时/无法识别) -> 停留")
                 Route.Stay("服务器无响应")
             }
             is WmsResponse.Data, is WmsResponse.Data2, is WmsResponse.Ack -> {
@@ -114,10 +114,10 @@ object ScreenEngine {
                 }
                 val target = evalIfReceive(def, rt) ?: evalSendif(def, rt)
                 if (target != null) {
-                    log("${def.name} rectype=$rt -> $target")
+                    log("${def.screenName} rectype=$rt -> $target")
                     Route.Go(target, rows)
                 } else {
-                    log("${def.name} rectype=$rt 无 IFRECEIVE/SENDIF 匹配 -> 回落 M2 (TODO: 单样本待验证)")
+                    log("${def.screenName} rectype=$rt 无 IFRECEIVE/SENDIF 匹配 -> 回落 M2 (TODO: 单样本待验证)")
                     Route.Go("M2", rows, note = "无匹配跳转，回主菜单")
                 }
             }
@@ -153,20 +153,20 @@ object ScreenEngine {
         val dataRows = rows.filter { r -> r.any { it.isNotBlank() } }
         val callerNext = caller?.let { evalSendif(it, null) }
         if (dataRows.isEmpty()) {
-            log("${def.name} 查找无数据 -> 调用者下一屏 ${callerNext ?: "M2"}")
+            log("${def.screenName} 查找无数据 -> 调用者下一屏 ${callerNext ?: "M2"}")
             return Route.Go(callerNext ?: "M2")
         }
         val task = callerTaskgroup?.takeIf { it.isNotBlank() }
         if (task != null && dataRows.any { row -> row.any { it == task } }) {
-            log("${def.name} 查找含当前任务 $task (校验通过) -> 调用者下一屏 ${callerNext ?: "M2"} (TODO: 判定待验证)")
+            log("${def.screenName} 查找含当前任务 $task (校验通过) -> 调用者下一屏 ${callerNext ?: "M2"} (TODO: 判定待验证)")
             return Route.Go(callerNext ?: "M2")
         }
         val target = evalIfReceive(def, rectype)
         if (target != null) {
-            log("${def.name} 查找有 ${dataRows.size} 行 -> 结果选择屏 $target")
+            log("${def.screenName} 查找有 ${dataRows.size} 行 -> 结果选择屏 $target")
             return Route.Go(target, rows)
         }
-        log("${def.name} 查找有数据但无 IFRECEIVE 匹配 -> 回落 M2")
+        log("${def.screenName} 查找有数据但无 IFRECEIVE 匹配 -> 回落 M2")
         return Route.Go("M2", rows)
     }
 
@@ -177,7 +177,7 @@ object ScreenEngine {
      */
     fun routeOnExit(def: ScreenDef, log: (String) -> Unit): String? {
         val target = evalSendif(def, null)
-        log("${def.name} NOXMIT 退出 SENDIF(TRUE) -> ${target ?: "无"}")
+        log("${def.screenName} NOXMIT 退出 SENDIF(TRUE) -> ${target ?: "无"}")
         return target
     }
 
@@ -191,7 +191,7 @@ object ScreenEngine {
         val out = LinkedHashMap<String, String>()
         val row = rows.firstOrNull() ?: return out
         val data = row.dropWhile { it.isBlank() }
-        val receiveFields = def.fields.filter { it.isReceive && it.seq >= 10 }.sortedBy { it.seq }
+        val receiveFields = def.fields.filter { it.direction == "RECEIVE" && it.seq >= 10 }.sortedBy { it.seq }
         for ((i, f) in receiveFields.withIndex()) {
             if (i < data.size) out[f.name] = data[i]
         }
