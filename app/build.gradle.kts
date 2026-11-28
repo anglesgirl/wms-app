@@ -20,8 +20,8 @@ android {
         applicationId = "com.jiebao.wmsapp"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 9
+        versionName = "1.0-collect"
     }
 
     if (hasReleaseKeystore) {
@@ -57,4 +57,6 @@ android {
 }
 
 dependencies {
+    // FileProvider（导出 wms-ws.log 用）。minSdk 21 可用。
+    implementation("androidx.core:core:1.13.1")
 }
