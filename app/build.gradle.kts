@@ -20,8 +20,8 @@ android {
         applicationId = "com.jiebao.wmsapp"
         minSdk = 21
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.1.6-native"
+        versionCode = 9
+        versionName = "2.0-native"
     }
 
     if (hasReleaseKeystore) {
@@ -65,4 +65,6 @@ dependencies {
     // WebView (Chromium/BoringSSL) can. Conscrypt gives OkHttp a current
     // TLS 1.2/1.3 stack with its own trust store. Supports armeabi-v7a.
     implementation("org.conscrypt:conscrypt-android:2.5.2")
+    // FileProvider for exporting the diagnostic log (androidx.core).
+    implementation("androidx.core:core:1.13.1")
 }

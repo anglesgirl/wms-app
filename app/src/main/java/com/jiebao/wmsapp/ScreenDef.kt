@@ -55,14 +55,48 @@ data class ScreenInstruction(
     val func: String,  // [2] e.g. "SET", "ERROR", "MENU", "NOXMIT", "SELECTOR"
     val arg: String    // [3] e.g. "STDPK11X-1", "IQ02"
 ) {
-    /** Arguments inside the parens of [text], e.g. ERROR(1,IQ02,1) -> ["1","IQ02","1"]. */
+    /** Arguments inside the parens of [text], e.g. ERROR(1,IQ02,1) -> ["1","IQ02","1"].
+     * Split on top-level commas only: a condition like
+     * (EXPRI(RECEIVE->rectype,1,=)) contains commas inside nested parens
+     * and must stay one argument (a naive split(',') would shred it and
+     * IFRECEIVE/SENDIF would never match). */
     val args: List<String>
         get() {
             val start = text.indexOf('(')
             val end = text.lastIndexOf(')')
             if (start < 0 || end <= start) return emptyList()
-            return text.substring(start + 1, end).split(',').map { it.trim() }
+            return splitTopLevel(text.substring(start + 1, end), ',')
         }
+}
+
+/** Split [s] on [delimiter] but only at the top level (paren depth == 0). */
+private fun splitTopLevel(s: String, delimiter: Char): List<String> {
+    val out = ArrayList<String>()
+    var depth = 0
+    val cur = StringBuilder()
+    for (c in s) {
+        when (c) {
+            '(' -> {
+                depth++
+                cur.append(c)
+            }
+            ')' -> {
+                if (depth > 0) depth--
+                cur.append(c)
+            }
+            delimiter -> {
+                if (depth == 0) {
+                    out.add(cur.toString().trim())
+                    cur.clear()
+                } else {
+                    cur.append(c)
+                }
+            }
+            else -> cur.append(c)
+        }
+    }
+    out.add(cur.toString().trim())
+    return out
 }
 
 /** A parsed screen definition. */
@@ -92,38 +126,95 @@ data class ScreenDef(
     val noXmit: Boolean get() = instructions.any { it.func == "NOXMIT" }
     val autoEnter: Boolean get() = instructions.any { it.func == "AUTOENTER" }
     val xmitOnly: Boolean get() = instructions.any { it.func == "XMITONLY" }
-    val isSelector: Boolean get() = instructions.any { it.func == "SELECTOR" }
+
+    /** True when this is a LOOKUPSCREEN (a "-1" / "-X" lookup step). */
+    val isLookupScreen: Boolean get() = instructions.any { it.func == "LOOKUPSCREEN" }
+
+    /** True when this is a SEARCHRESULT screen (row-selection screen:
+     * STDPK11-1, SNL01S). Its only SEND field is `selector`. */
+    val isSelector: Boolean get() = instructions.any { it.func == "SEARCHRESULT" }
+
+    /** SETSCREEN targets in definition order, e.g. "STDPK11X-1". */
+    val setScreens: List<String>
+        get() = instructions.filter { it.text.startsWith("SETSCREEN(") }
+            .mapNotNull { it.args.getOrNull(0)?.takeIf { s -> s.isNotBlank() } }
 
     /** SETSCREEN target, e.g. "STDPK11X-1" — the next screen after submit. */
     val setScreen: String?
-        get() = instructions.firstOrNull { it.text.startsWith("SETSCREEN(") }
-            ?.args?.getOrNull(0)
-
-    /** Result screen from the ERROR(...,<screen>,...) instruction,
-     * e.g. "IQ02" for IQ01, "IQ14" for IQ10. Used after an OT,01 query result. */
-    val resultScreen: String?
-        get() = instructions.firstOrNull { it.func == "ERROR" }
-            ?.args?.getOrNull(1)
+        get() = setScreens.firstOrNull()
 
     /**
-     * Next screen from a SETSCREEN instruction whose target is a screen name
-     * (not a lookup step like "STDPK11X-1"). Used after a successful submit
-     * when the server reply carries no new screen. TODO: SETSCREEN can be
-     * conditional (SENDIF) — this takes the first unconditional one.
+     * Next screen from a SETSCREEN instruction. The instruction record's
+     * func is "SET", not "SETSCREEN" — the text is "SETSCREEN(...)".
+     * (Previously matched func == "SETSCREEN" and was always null.)
      */
     val nextScreen: String?
-        get() = instructions.firstOrNull { it.func == "SETSCREEN" }
-            ?.args?.getOrNull(0)?.takeIf { !it.contains("-") && it.isNotBlank() }
+        get() = setScreen?.takeIf { !it.contains("-") && it.isNotBlank() }
+
+    /** IFRECEIVE instructions in definition order: (target, condition text). */
+    val ifReceives: List<Pair<String, String>>
+        get() = instructions.filter { it.func == "IFRECEIVE" }
+            .mapNotNull { ins ->
+                val target = ins.args.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                target to ins.args.getOrNull(2).orEmpty()
+            }
+
+    /** SENDIF instructions in definition order: (target, condition text). */
+    val sendifs: List<Pair<String, String>>
+        get() = instructions.filter { it.func == "SENDIF" }
+            .mapNotNull { ins ->
+                val target = ins.args.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                target to ins.args.getOrNull(2).orEmpty()
+            }
+
+    /** KEYSTROKE target for a key, e.g. keystroke("F2") -> "STDPK2F2". */
+    fun keystrokeTarget(key: String): String? =
+        instructions.firstOrNull { it.func == "KEY" && it.args.getOrNull(0) == key }
+            ?.args?.getOrNull(1)?.takeIf { it.isNotBlank() }
+
+    /** CANCEL target, e.g. CANCEL(STDPKESC,1,(TRUE)) -> "STDPKESC". */
+    val cancelTarget: String?
+        get() = instructions.firstOrNull { it.func == "CANCEL" }
+            ?.args?.getOrNull(0)?.takeIf { it.isNotBlank() }
 
     /**
-     * SENDIF target when the condition is the constant (TRUE), e.g.
-     * SENDIF(RTXRECHECK1-X,1,(TRUE)) -> "RTXRECHECK1-X". The framework
-     * evaluates SENDIF on screen exit; only the constant-true form is
-     * handled here (other conditions need the expression engine).
+     * ERROR target, e.g. ERROR(9,STDPK11,1) -> "STDPK11". Used ONLY when the
+     * server replies with an error (RF,09); never for a successful reply.
      */
-    val sendifTrueTarget: String?
-        get() = instructions.firstOrNull { it.func == "SENDIF" && it.args.size >= 3 && it.args[2].contains("TRUE", ignoreCase = true) }
-            ?.args?.getOrNull(0)?.takeIf { it.isNotBlank() }
+    val errorTarget: String?
+        get() = instructions.firstOrNull { it.func == "ERROR" }
+            ?.args?.getOrNull(1)?.takeIf { it.isNotBlank() }
+
+    /** SETIFRECEIVE(target, destDir, srcDir) in definition order, e.g.
+     * SETIFREIVE(STDPK21,SEND,RECEIVE) -> ("STDPK21","SEND","RECEIVE"). */
+    val setIfReceives: List<Triple<String, String, String>>
+        get() = instructions.filter { it.text.startsWith("SETIFRECEIVE(") }
+            .mapNotNull { ins ->
+                val t = ins.args.getOrNull(0).orEmpty()
+                val d = ins.args.getOrNull(1).orEmpty()
+                val s = ins.args.getOrNull(2).orEmpty()
+                if (t.isBlank()) null else Triple(t, d, s)
+            }
+
+    /** SETRETIFRECEIVE(target, destDir, srcDir) in definition order. */
+    val setRetIfReceives: List<Triple<String, String, String>>
+        get() = instructions.filter { it.text.startsWith("SETRETIFRECEIVE(") }
+            .mapNotNull { ins ->
+                val t = ins.args.getOrNull(0).orEmpty()
+                val d = ins.args.getOrNull(1).orEmpty()
+                val s = ins.args.getOrNull(2).orEmpty()
+                if (t.isBlank()) null else Triple(t, d, s)
+            }
+
+    /**
+     * True when the response data should be mapped to [target]'s fields
+     * (there is a SETIFRECEIVE or SETRETIFRECEIVE to [target] whose source
+     * is the response's RECEIVE data). When false, the target's fields come
+     * only from the by-name carry of the caller's values — e.g. the
+     * PUTAWAYZONE path to STDPK12X-1 carries no response data.
+     */
+    fun mapsDataTo(target: String): Boolean =
+        (setIfReceives + setRetIfReceives).any { it.first == target && it.third == "RECEIVE" }
 
     /**
      * Effective EXEC proc for this screen.
@@ -236,5 +327,35 @@ object QueryResultParser {
             rows.add(remainder.split(',').map { WmsCodec.decode(it) })
         }
         return rows
+    }
+}
+
+/**
+ * Evaluates an instruction condition (the 3rd SENDIF/IFRECEIVE argument).
+ * Forms seen in the 2026-11-28 log:
+ * - "(TRUE)" — always true.
+ * - "(EXPRI(RECEIVE->rectype,N,=))" — true when the reply's rectype == N.
+ * - "A | B" — OR of two such terms.
+ * [rectype] is null when there is no reply yet (screen exit) — then only
+ * TRUE matches. An unknown condition form is treated as false (never guess)
+ * so the engine falls through to the next SENDIF/IFRECEIVE or to M2.
+ */
+object ScreenCondition {
+    private val rectypeExpr =
+        Regex("""EXPRI\s*\(\s*RECEIVE->rectype\s*,\s*(\d+)\s*,\s*=\s*\)""", RegexOption.IGNORE_CASE)
+
+    fun eval(condText: String, rectype: Int?): Boolean {
+        val t = condText.trim()
+        if (t.isEmpty()) return true
+        if (t.contains('|')) {
+            return t.split('|').any { eval(it, rectype) }
+        }
+        if (t.contains("TRUE", ignoreCase = true)) return true
+        val m = rectypeExpr.find(t)
+        if (m != null) {
+            val n = m.groupValues[1].toIntOrNull() ?: return false
+            return rectype == n
+        }
+        return false
     }
 }

@@ -5,14 +5,15 @@ import android.content.Context
 /**
  * WMS session: login, token storage, META01 screen fetch, EXEC submit.
  *
- * All protocol facts are verified against the real ws.log (PROTOCOL.md):
- * - Login: EXEC NSPRFMETAOT08, appFlag "OT08", warehouse empty, locale zh-CN,
+ * All protocol facts are verified against the real ws.log (PROTOCOL.md,
+ * LOG_ANALYSIS_20261128.md):
+ * - Login: EXEC NSPRFMETAOT08, appFlag "OT08", warehouse empty, locale "en",
  *   business params (locale, password, WEBRF, INFOR). The OT,01 reply's first
  *   data value is the session token (base64); the trailing section carries
  *   the warehouse (INFOR_WM_wmwhse2) and its display name.
  * - Reconnect: EXEC NSPRFWEBRFOT08, appFlag "OT08", business params
  *   (en, "", WEBRF, INFOR, token). No password needed.
- * - META01: EXEC NSPRFMETA01, business params (screen, NSD, 16x20, zh_CN).
+ * - META01: EXEC NSPRFMETA01, business params (screen, NSD, 16x20, "zh").
  * - Normal submit: proc from the screen def HEADER index 7 (or derived),
  *   appFlag = proc minus "NSPRF", split into (all but last 2 chars, last 2).
  *   Business params = SEND field values in seq order.
@@ -43,6 +44,11 @@ class WmsSession(context: Context, private val protocol: WmsProtocol) {
         private set
     var token: String? = prefs.getString(KEY_TOKEN, null)
         private set
+
+    init {
+        // A saved token must never appear in the diagnostic log.
+        WmsDiagLog.setSecrets(token)
+    }
 
     fun hasToken(): Boolean = !token.isNullOrEmpty()
 
@@ -104,8 +110,11 @@ class WmsSession(context: Context, private val protocol: WmsProtocol) {
             return
         }
         val params = buildParams(procName, appFlagOverride, business)
+        WmsDiagLog.log("EXEC $procName ${params.take(300)}")
         protocol.send("EXEC $procName  $params") { raw ->
-            onResponse(WmsResponseParser.parse(raw))
+            val resp = WmsResponseParser.parse(raw)
+            WmsDiagLog.log("RESP $procName ${resp.describe()}")
+            onResponse(resp)
         }
     }
 
@@ -124,18 +133,24 @@ class WmsSession(context: Context, private val protocol: WmsProtocol) {
         }
         userId = user.trim().lowercase()
         prefs.edit().putString(KEY_USER_ID, userId).apply()
-        // Locale must be "zh_CN" (underscore), not "zh-CN": the framework
-        // takes usersLocale from the page URL query param lang=zh_CN
-        // (inforMetaClient.html?tenant=INFOR&lang=zh_CN, the WebRF1 link).
-        val business = listOf("zh_CN", password, "WEBRF", TENANT)
+        // Locale is "en" for the login EXEC (LOG_ANALYSIS_20261128 §10 diff 11:
+        // the real log shows login with locale "en", META01 with "zh").
+        // The password is registered as a log secret before the EXEC is sent
+        // so it can never appear in the diagnostic log.
+        WmsDiagLog.setSecrets(password)
+        val business = listOf("en", password, "WEBRF", TENANT)
         // Login EXEC has an empty warehouse: build the params manually.
         val savedWarehouse = warehouse
         warehouse = ""
         val params = buildParams("NSPRFMETAOT08", "OT08", business)
         warehouse = savedWarehouse
+        WmsDiagLog.log("EXEC NSPRFMETAOT08 ${params.take(300)}")
         protocol.send("EXEC NSPRFMETAOT08  $params") { raw ->
             when (val r = WmsResponseParser.parse(raw)) {
-                is WmsResponse.Error -> onResult(false, r.message)
+                is WmsResponse.Error -> {
+                    WmsDiagLog.log("RESP NSPRFMETAOT08 ${r.describe()}")
+                    onResult(false, r.message)
+                }
                 is WmsResponse.Data -> {
                     val parsed = parseLoginData(r)
                     if (parsed == null) {
@@ -143,6 +158,9 @@ class WmsSession(context: Context, private val protocol: WmsProtocol) {
                     } else {
                         token = parsed.first
                         warehouse = parsed.second
+                        // The session token is a log secret from now on.
+                        WmsDiagLog.setSecrets(token)
+                        WmsDiagLog.log("RESP NSPRFMETAOT08 ${r.describe()}")
                         prefs.edit()
                             .putString(KEY_TOKEN, token)
                             .putString(KEY_WAREHOUSE, warehouse)
@@ -214,13 +232,15 @@ class WmsSession(context: Context, private val protocol: WmsProtocol) {
 
     private val screenCache = HashMap<String, ScreenDef>()
 
-    /** META01 fetch (in-memory cache, like the framework's screen cache). */
+    /** META01 fetch (in-memory cache, like the framework's screen cache).
+     * Locale is "zh" (LOG_ANALYSIS_20261128 §10 diff 11: the real log shows
+     * META01 with locale "zh"; the login EXEC uses "en"). */
     fun fetchScreen(screenName: String, onResult: (ScreenDef?) -> Unit) {
         screenCache[screenName]?.let {
             onResult(it)
             return
         }
-        exec("NSPRFMETA01", null, listOf(screenName, "NSD", "16x20", "zh_CN")) { r ->
+        exec("NSPRFMETA01", null, listOf(screenName, "NSD", "16x20", "zh")) { r ->
             when (r) {
                 is WmsResponse.Screen -> {
                     if (r.defText.isEmpty()) {
